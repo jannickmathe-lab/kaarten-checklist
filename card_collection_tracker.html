@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="UTF-8">
+  <title>Kaarten Checklist</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; background: #fafafa; }
+    h1 { text-align: center; }
+    select, button, input[type="text"] { padding: 6px 10px; margin: 10px 0; }
+    .card-list { margin-top: 20px; }
+    .card-item { margin: 5px 0; }
+    label { cursor: pointer; }
+    .name-field { margin: 15px 0; }
+    .user-list { margin: 20px 0; padding: 10px; background: #fff; border: 1px solid #ddd; }
+    .muted { color: #666; font-size: 0.9rem; }
+    #currentUser { font-weight: bold; margin-bottom: 8px; }
+    .user-list li { list-style: none; padding: 4px 0; cursor: pointer; }
+    .user-list li:hover { background: #f0f0f0; }
+  </style>
+</head>
+<body>
+  <h1>Kaarten Checklist</h1>
+
+  <p class="muted">Vul je naam in en klik <em>Opslaan</em>. Iedereen met de link ziet daarna de namen van deelnemers en kan (afhankelijk van rechten) vinkjes invoeren.</p>
+
+  <div class="name-field">
+    <label for="userName">Naam:</label>
+    <input type="text" id="userName" placeholder="Vul je naam in...">
+    <button id="saveName">Opslaan</button>
+    <div id="currentUser" aria-live="polite"></div>
+  </div>
+
+  <div class="user-list">
+    <h3>Gebruikers (klik om te laden):</h3>
+    <ul id="userList"></ul>
+  </div>
+
+  <label for="setSelect">Kies een set:</label>
+  <select id="setSelect"></select>
+
+  <div class="card-list" id="cardList"></div>
+
+  <!-- Firebase wordt via ES-module imports ingeladen (geen inline script-tags in head) -->
+  <script type="module">
+    // --- Firebase imports (modulaire SDK) ---
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/9.22.1/firebase-app.js";
+    import { getDatabase, ref, set, onValue, update } from "https://www.gstatic.com/firebasejs/9.22.1/firebase-database.js";
+
+    // --- CONFIGURATIE ---
+    // Maak een Firebase Realtime Database aan en vul je projectgegevens hieronder.
+    // (Vervang de placeholders met je eigen Firebase-config.)
+    const firebaseConfig = {
+      apiKey: "YOUR_API_KEY",
+      authDomain: "YOUR_PROJECT_ID.firebaseapp.com",
+      databaseURL: "https://YOUR_PROJECT_ID.firebaseio.com",
+      projectId: "YOUR_PROJECT_ID",
+      storageBucket: "YOUR_PROJECT_ID.appspot.com",
+      messagingSenderId: "YOUR_SENDER_ID",
+      appId: "YOUR_APP_ID"
+    };
+
+    // Initialiseer Firebase
+    const app = initializeApp(firebaseConfig);
+    const db = getDatabase(app);
+
+    // --- Sets en kaarten (Sets 1-6 ingevuld, rest placeholder) ---
+    const sets = [
+      { id: 'set1', name: '1: American Breakfast', cards: [
+        'Fresh Pot','Sunny Side','Smooth Operator','Grapefruit','Everything Bagel','French Toast','Denver Omelette',"Stack 'em High","Morning Rush"
+      ]},
+      { id: 'set2', name: '2: Brunchin', cards: [
+        'Midday Mood','Avocado Toast','Oh, Waiter!','Benedict','Quiche','Bagel & Lox','On a Roll','Drizzle Delight','Croque Madamme'
+      ]},
+      { id: 'set3', name: "3: Cook's Essentials", cards: [
+        'Spice of Life','Pair O\' Mitts','Peelin\' it','Oven Lovin','Spatula-Dee Da','Fridge Friends','Time Flies','Microwave','Apron Ahoy!'
+      ]},
+      { id: 'set4', name: '4: Fruity Finds', cards: [
+        'Red Delicious','Banana Bunch','With Pulp','Dragon Fruit','Grapes','Man-GO','Cherries','Cantaloupe','Kiwi Platter'
+      ]},
+      { id: 'set5', name: '5: Night Market', cards: [
+        'Under The Lights','Boba Tea','Taiyaki','Sweet Skewers','Dumbling?','Scallion Pancakes','Noodle Goodness','Fresh & Crisp','Fruit Stall'
+      ]},
+      { id: 'set6', name: '6: Vegetopia', cards: [
+        'Workin Hard','Lettuce','Perfect Peppers','Carrot Cache','Broccoli?!','Corny','Veggie Medley','Peas, Please','Slice & Dice'
+      ]},
+    ];
+
+    // Voeg placeholders voor sets 7-19
+    for (let i = 7; i <= 19; i++) {
+      const placeholder = { id: `set${i}`, name: `${i}: Set ${i}`, cards: [] };
+      for (let j = 1; j <= 9; j++) placeholder.cards.push(`Kaart ${j}`);
+      sets.push(placeholder);
+    }
+
+    // --- DOM elementen ---
+    const setSelect = document.getElementById('setSelect');
+    const cardList = document.getElementById('cardList');
+    const userNameInput = document.getElementById('userName');
+    const saveNameBtn = document.getElementById('saveName');
+    const userList = document.getElementById('userList');
+    const currentUserDisplay = document.getElementById('currentUser');
+
+    // Huidige gebruiker (gesanitiseerde key) en huidige listener unsubscribe
+    let currentUserKey = null;
+    let currentSetUnsub = null;
+
+    // Vul dropdown met sets
+    function populateSets() {
+      sets.forEach(s => {
+        const option = document.createElement('option');
+        option.value = s.id;
+        option.textContent = s.name;
+        setSelect.appendChild(option);
+      });
+      // Selecteer eerste
+      setSelect.value = sets[0].id;
+    }
+
+    populateSets();
+
+    // Helper: sanitiseer een gebruikersnaam naar een geldige DB-key
+    function makeUserKey(name) {
+      return name.trim().replace(/[.#$\[\]\/]/g, '_') || 'anonymous';
+    }
+
+    // Toon lijst met gebruikers (displayName) en klik-actie om te laden
+    const usersRef = ref(db, 'users');
+    onValue(usersRef, snapshot => {
+      userList.innerHTML = '';
+      const val = snapshot.val() || {};
+      Object.keys(val).forEach(key => {
+        const display = val[key].displayName || key;
+        const li = document.createElement('li');
+        li.textContent = display;
+        li.dataset.key = key;
+        li.title = 'Klik om deze gebruiker te laden';
+        li.addEventListener('click', () => {
+          // Laad geselecteerde gebruiker in het formulier en render zijn/haar kaarten
+          userNameInput.value = display;
+          currentUserKey = key;
+          currentUserDisplay.textContent = `Geselecteerd: ${display}`;
+          renderCards(setSelect.value);
+        });
+        userList.appendChild(li);
+      });
+    });
+
+    // Render kaarten voor een set en (eventueel) gebruiker
+    function renderCards(setId) {
+      cardList.innerHTML = '';
+      if (!setId) return;
+      const setObj = sets.find(s => s.id === setId);
+      if (!setObj) return;
+
+      // Maak checkboxes
+      const checkboxes = [];
+      setObj.cards.forEach((cardName, idx) => {
+        const id = `card-${setId}-${idx}`;
+        const div = document.createElement('div');
+        div.className = 'card-item';
+
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.id = id;
+
+        const label = document.createElement('label');
+        label.setAttribute('for', id);
+        label.textContent = `${idx+1}: ${cardName}`;
+
+        div.appendChild(checkbox);
+        div.appendChild(label);
+        cardList.appendChild(div);
+
+        checkboxes.push({ checkbox, idx });
+      });
+
+      // Als er geen gebruiker geselecteerd is, geef instructie en return
+      if (!currentUserKey) {
+        const p = document.createElement('p');
+        p.className = 'muted';
+        p.textContent = 'Vul je naam in en klik Opslaan om je vinkjes op te slaan in de gedeelde database.';
+        cardList.insertBefore(p, cardList.firstChild);
+        return;
+      }
+
+      // Haal (en luister naar) de kaarten voor deze gebruiker + set
+      if (currentSetUnsub) currentSetUnsub();
+      const cardsRef = ref(db, `users/${currentUserKey}/cards/${setId}`);
+      currentSetUnsub = onValue(cardsRef, snapshot => {
+        const data = snapshot.val() || {};
+        // Update alle checkboxes
+        checkboxes.forEach(({ checkbox, idx }) => {
+          checkbox.checked = !!data[idx];
+          // Zorg dat change-handler niet dubbel wordt toegevoegd
+          checkbox.onchange = () => {
+            const cardPath = `users/${currentUserKey}/cards/${setId}/${idx}`;
+            set(ref(db, cardPath), checkbox.checked);
+          };
+        });
+      });
+    }
+
+    // Opslaan naam / aanmaken gebruiker
+    saveNameBtn.addEventListener('click', () => {
+      const name = userNameInput.value.trim();
+      if (!name) {
+        alert('Vul een naam in voordat je opslaat.');
+        return;
+      }
+      const key = makeUserKey(name);
+      // Sla displayName op bij users/{key}
+      set(ref(db, `users/${key}/displayName`), name).then(() => {
+        currentUserKey = key;
+        currentUserDisplay.textContent = `Geselecteerd: ${name}`;
+        // Render kaarten voor de huidige set
+        renderCards(setSelect.value);
+      }).catch(err => {
+        console.error('Fout bij opslaan naam:', err);
+        alert('Er is een fout opgetreden bij het opslaan van je naam. Bekijk de console voor details.');
+      });
+    });
+
+    // Bij wisselen van set, render opnieuw (voor huidige gebruiker / geselecteerde andere gebruiker)
+    setSelect.addEventListener('change', () => {
+      renderCards(setSelect.value);
+    });
+
+    // Initial render (geen gebruiker geselecteerd)
+    renderCards(setSelect.value);
+
+    // --- Extra opmerking voor deploy ---
+    // Vergeet niet je Firebase config te vervangen en de Realtime Database regels goed in te stellen.
+    // Voor snelle tests kun je tijdelijk openbare regels gebruiken, maar let op veiligheid bij delen.
+  </script>
+</body>
+</html>
